@@ -1,0 +1,37 @@
+# Build output
+/rapid-gateway
+/rapid-gateway.exe
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Go workspace / vendor
+/vendor/
+
+# Test and coverage
+*.test
+*.out
+/coverage.html
+/coverage.txt
+
+# Logs (runtime)
+/logs/
+*.log
+
+# IDE
+.idea/
+.vscode/
+*.iml
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Local / env overrides (optional)
+.env
+.env.local
+*.local
