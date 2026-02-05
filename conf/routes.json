@@ -1,0 +1,20 @@
+{
+  "rules": [
+    {
+      "source": "http",
+      "targets": [
+        { "protocol": "http", "addrs": ["http://127.0.0.1:8080", "http://127.0.0.1:8081"] },
+        { "protocol": "mqtt", "addrs": ["tcp://127.0.0.1:1883"], "topic": "gateway/http" }
+      ],
+      "pluginIds": ["js:conf/transform.js"]
+    },
+    {
+      "source": "mqtt",
+      "targets": [
+        { "protocol": "http", "addrs": ["http://127.0.0.1:8080/webhook"] },
+        { "protocol": "mqtt", "addrs": ["tcp://127.0.0.1:1883"] }
+      ],
+      "pluginIds": ["js:conf/mqtt_transform.js"]
+    }
+  ]
+}

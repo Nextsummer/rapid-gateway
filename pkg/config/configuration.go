@@ -42,11 +42,20 @@ type RapidConfig struct {
 	MqttPort               int32  `json:"mqttPort"`               // MQTT listen port, default 1883
 	MqttUpstreamBroker     string `json:"mqttUpstreamBroker"`     // upstream broker, e.g. tcp://127.0.0.1:1883
 	MqttForwardTopicPrefix string `json:"mqttForwardTopicPrefix"` // forward only topics with this prefix; empty means all
+	MqttForwardAsync       *bool  `json:"mqttForwardAsync"`       // async forward to upstream; nil/false = sync
+	MqttForwardWorkers     int    `json:"mqttForwardWorkers"`     // worker pool size for async forward; default 4
 
 	// gRPC
 	GrpcEnabled    *bool  `json:"grpcEnabled"`    // enable gRPC; nil means false
 	GrpcPort       int32  `json:"grpcPort"`       // gRPC listen port, default 9090
 	GrpcBackendURL string `json:"grpcBackendUrl"` // single backend, e.g. localhost:9091
+
+	// Route strategy: JSON file path; when set, enables multi-protocol routing (source -> multiple targets)
+	RouteStrategyFile string `json:"routeStrategyFile"` // e.g. conf/routes.json
+
+	// Plugin chain: comma-separated plugin ids, e.g. "encrypt,js:conf/transform.js"
+	PluginChain      string `json:"pluginChain"`
+	PluginEncryptKey string `json:"pluginEncryptKey"` // base64 key for encrypt plugin (optional)
 
 	// Tracing (OpenTelemetry reserved)
 	TraceEnabled  *bool  `json:"traceEnabled"`  // enable tracing; nil means false
@@ -130,6 +139,16 @@ func (r *RapidConfig) SetMqttUpstreamBroker(s string) { r.MqttUpstreamBroker = s
 // SetMqttForwardTopicPrefix is used by properties loader.
 func (r *RapidConfig) SetMqttForwardTopicPrefix(s string) { r.MqttForwardTopicPrefix = s }
 
+// SetMqttForwardAsync is used by properties loader.
+func (r *RapidConfig) SetMqttForwardAsync(v bool) { r.MqttForwardAsync = &v }
+
+// SetMqttForwardWorkers is used by properties loader (key: mqttForwardWorkers).
+func (r *RapidConfig) SetMqttForwardWorkers(n int32) {
+	if n > 0 {
+		r.MqttForwardWorkers = int(n)
+	}
+}
+
 // MqttEnabledOrDefault returns whether MQTT is enabled; default false when unset.
 func (r *RapidConfig) MqttEnabledOrDefault() bool {
 	if r.MqttEnabled == nil {
@@ -154,6 +173,15 @@ func (r *RapidConfig) GrpcEnabledOrDefault() bool {
 	}
 	return *r.GrpcEnabled
 }
+
+// SetRouteStrategyFile is used by properties loader (key: routeStrategyFile).
+func (r *RapidConfig) SetRouteStrategyFile(s string) { r.RouteStrategyFile = s }
+
+// SetPluginChain is used by properties loader (key: pluginChain).
+func (r *RapidConfig) SetPluginChain(s string) { r.PluginChain = s }
+
+// SetPluginEncryptKey is used by properties loader (key: pluginEncryptKey).
+func (r *RapidConfig) SetPluginEncryptKey(s string) { r.PluginEncryptKey = s }
 
 // SetTraceEnabled is used by properties loader.
 func (r *RapidConfig) SetTraceEnabled(enabled bool) { v := enabled; r.TraceEnabled = &v }
@@ -264,6 +292,9 @@ func (l *Loader) printAllConfig() {
 		GrpcEnabled                     bool     `json:"grpcEnabled"`
 		GrpcPort                        int32    `json:"grpcPort"`
 		GrpcBackendURL                  string   `json:"grpcBackendUrl"`
+		RouteStrategyFile               string   `json:"routeStrategyFile"`
+		PluginChain                     string   `json:"pluginChain"`
+		PluginEncryptKey                string   `json:"pluginEncryptKey"`
 		TraceEnabled                    bool     `json:"traceEnabled"`
 		TraceExporter                   string   `json:"traceExporter"`
 		LogDir                          string   `json:"logDir"`
@@ -295,6 +326,9 @@ func (l *Loader) printAllConfig() {
 		GrpcEnabled:                     c.GrpcEnabledOrDefault(),
 		GrpcPort:                        c.GrpcPort,
 		GrpcBackendURL:                  c.GrpcBackendURL,
+		RouteStrategyFile:               c.RouteStrategyFile,
+		PluginChain:                     c.PluginChain,
+		PluginEncryptKey:                c.PluginEncryptKey,
 		TraceEnabled:                    c.TraceEnabledOrDefault(),
 		TraceExporter:                   c.TraceExporter,
 		LogDir:                          c.LogDirOrDefault(),

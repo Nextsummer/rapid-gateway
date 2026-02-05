@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/Nextsummer/rapid-gateway/pkg/config"
 	"github.com/Nextsummer/rapid-gateway/pkg/core/protocol"
@@ -16,6 +17,9 @@ import (
 
 var _ protocol.ProtocolServer = (*Server)(nil)
 
+const defaultMqttForwardWorkers = 4
+const defaultForwardQueueSize = 1024
+
 // Server is the built-in MQTT Broker + config-driven forward to upstream.
 type Server struct {
 	cfg           config.RapidConfig
@@ -23,6 +27,14 @@ type Server struct {
 	upstream      pahomqtt.Client
 	forwardHook   *forwardHook
 	upstreamMutex sync.Mutex
+}
+
+// forwardTask 异步转发任务
+type forwardTask struct {
+	topic   string
+	qos     byte
+	retain  bool
+	payload []byte
 }
 
 // NewServer creates the MQTT protocol server.
@@ -52,12 +64,25 @@ func (s *Server) Init() {
 		} else {
 			log.Info.Printf("mqtt upstream connected: %s", s.cfg.MqttUpstreamBroker)
 		}
+		async := s.cfg.MqttForwardAsync != nil && *s.cfg.MqttForwardAsync
+		workers := s.cfg.MqttForwardWorkers
+		if workers <= 0 {
+			workers = defaultMqttForwardWorkers
+		}
 		s.forwardHook = &forwardHook{
 			upstream:    s.upstream,
 			topicPrefix: strings.TrimSpace(s.cfg.MqttForwardTopicPrefix),
 			cfg:         s.cfg,
+			async:       async,
+			workers:     workers,
+			queue:       make(chan forwardTask, defaultForwardQueueSize),
+			closed:      0,
 		}
 		s.broker.SetHook(s.forwardHook)
+		if async {
+			s.forwardHook.startWorkers()
+			log.Info.Printf("mqtt forward async enabled, workers=%d", workers)
+		}
 	}
 }
 
@@ -79,8 +104,11 @@ func (s *Server) Start() {
 	}
 }
 
-// Shutdown closes the Broker and upstream connection.
+// Shutdown closes the Broker, stops forward workers, and upstream connection.
 func (s *Server) Shutdown() {
+	if s.forwardHook != nil {
+		s.forwardHook.close()
+	}
 	if s.broker != nil {
 		_ = s.broker.Close()
 	}
@@ -89,11 +117,16 @@ func (s *Server) Shutdown() {
 	}
 }
 
-// forwardHook forwards messages to upstream Broker on Emit.
+// forwardHook forwards messages to upstream Broker on Emit; supports sync or async (worker pool).
 type forwardHook struct {
 	upstream    pahomqtt.Client
 	topicPrefix string
 	cfg         config.RapidConfig
+	async       bool
+	workers     int
+	queue       chan forwardTask
+	closed      uint32
+	wg          sync.WaitGroup
 }
 
 func (h *forwardHook) Connect(*mqtt.Server, *mqtt.Client) bool {
@@ -104,6 +137,44 @@ func (h *forwardHook) Recv(*mqtt.Server, *mqtt.Client, *packets.Packet) bool { r
 func (h *forwardHook) Send(*mqtt.Server, *mqtt.Client, *packets.Packet) bool { return true }
 func (h *forwardHook) Push(*mqtt.Server, *mqtt.Client, *packets.Packet) bool { return true }
 
+func (h *forwardHook) startWorkers() {
+	for i := 0; i < h.workers; i++ {
+		h.wg.Add(1)
+		go h.worker()
+	}
+}
+
+func (h *forwardHook) worker() {
+	defer h.wg.Done()
+	for t := range h.queue {
+		h.publish(t)
+	}
+}
+
+func (h *forwardHook) close() {
+	if atomic.CompareAndSwapUint32(&h.closed, 0, 1) {
+		close(h.queue)
+	}
+	h.wg.Wait()
+}
+
+func (h *forwardHook) publish(t forwardTask) {
+	if h.upstream == nil {
+		return
+	}
+	if !h.upstream.IsConnected() {
+		if token := h.upstream.Connect(); token.Wait() && token.Error() != nil {
+			log.Logger().WithField("topic", t.topic).Warnf("mqtt forward reconnect: %v", token.Error())
+			return
+		}
+	}
+	token := h.upstream.Publish(t.topic, t.qos, t.retain, t.payload)
+	token.Wait()
+	if token.Error() != nil {
+		log.Logger().WithField("topic", t.topic).Warnf("mqtt forward publish: %v", token.Error())
+	}
+}
+
 func (h *forwardHook) Emit(server *mqtt.Server, client *mqtt.Client, pk *packets.Packet) bool {
 	if pk.FixedHeader.Type != packets.Publish {
 		return true
@@ -112,20 +183,20 @@ func (h *forwardHook) Emit(server *mqtt.Server, client *mqtt.Client, pk *packets
 	if h.topicPrefix != "" && !strings.HasPrefix(topic, h.topicPrefix) {
 		return true
 	}
-	if h.upstream == nil || !h.upstream.IsConnected() {
-		if h.upstream != nil {
-			if token := h.upstream.Connect(); token.Wait() && token.Error() != nil {
-				log.Logger().WithField("topic", topic).Warnf("mqtt forward reconnect: %v", token.Error())
-				return true
-			}
-		} else {
-			return true
+	task := forwardTask{
+		topic:   topic,
+		qos:     pk.FixedHeader.Qos,
+		retain:  pk.FixedHeader.Retain,
+		payload: append([]byte(nil), pk.Payload...),
+	}
+	if h.async && atomic.LoadUint32(&h.closed) == 0 {
+		select {
+		case h.queue <- task:
+		default:
+			log.Logger().WithField("topic", topic).Warnf("mqtt forward queue full, drop")
 		}
+		return true
 	}
-	token := h.upstream.Publish(topic, pk.FixedHeader.Qos, pk.FixedHeader.Retain, pk.Payload)
-	token.Wait()
-	if token.Error() != nil {
-		log.Logger().WithField("topic", topic).Warnf("mqtt forward publish: %v", token.Error())
-	}
+	h.publish(task)
 	return true
 }

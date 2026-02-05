@@ -5,8 +5,10 @@ A multi-protocol gateway in Go that supports HTTP/HTTPS, MQTT, and gRPC forwardi
 ## Features
 
 - **Multi-protocol**: HTTP/HTTPS (fasthttp), built-in MQTT Broker with configurable forward, gRPC (health check + forward placeholder)
+- **Route strategy (multi-to-multi)**: Optional JSON config (`routeStrategyFile`) to forward from any protocol (http/mqtt/grpc) to multiple targets (http, mqtt, grpc) in one request
+- **Plugins**: Configurable plugin chain (e.g. `encrypt`, `js:path/to/script.js`) to process request body before forwarding
 - **Config**: Properties file + environment variables (file overrides env); config path and log dir/file via flags
-- **Hot reload**: SIGHUP triggers config reload and atomic router replacement
+- **Hot reload**: SIGHUP triggers config reload and atomic router/strategy replacement
 - **Trace**: W3C Trace Context (TraceID/SpanID), propagation in HTTP/gRPC/MQTT; OpenTelemetry-ready
 - **Load balancing**: Round-robin backend selection when multiple `httpBackendUrls` are configured
 - **Middleware**: Recovery, RequestID, Logger, Auth, RateLimit (Echo/Gin-style API)
@@ -72,7 +74,49 @@ func main() {
 
 - **File**: `conf/rapid.properties` (key=value). Default path is overridden by `-c` / `--config`.
 - **Env**: Prefix `RAPID_` (e.g. `RAPID_HTTPPORT=8080`). File wins over env for the same key.
-- Main keys: `httpPort`, `httpEnabled`, `httpTlsEnable`, `httpTlsCertFile`, `httpTlsKeyFile`, `httpBackendUrl` or `httpBackendUrls` (comma-separated), `mqttEnabled`, `mqttPort`, `mqttUpstreamBroker`, `mqttForwardTopicPrefix`, `grpcEnabled`, `grpcPort`, `grpcBackendUrl`, `logDir`, `logFile`, etc.
+- Main keys: `httpPort`, `httpEnabled`, `httpTlsEnable`, `httpTlsCertFile`, `httpTlsKeyFile`, `httpBackendUrl` or `httpBackendUrls` (comma-separated), `routeStrategyFile`, `pluginChain`, `pluginEncryptKey`, `mqttEnabled`, `mqttPort`, `mqttUpstreamBroker`, `mqttForwardTopicPrefix`, `mqttForwardAsync`, `mqttForwardWorkers`, `grpcEnabled`, `grpcPort`, `grpcBackendUrl`, `logDir`, `logFile`, etc.
+
+## Route strategy (multi-to-multi)
+
+When `routeStrategyFile` is set to a JSON file path, the gateway uses **strategy routing**: one request can be forwarded to **multiple targets** (HTTP, MQTT, gRPC). Example `conf/routes.json`:
+
+```json
+{
+  "rules": [
+    {
+      "source": "http",
+      "targets": [
+        { "protocol": "http", "addrs": ["http://127.0.0.1:8080", "http://127.0.0.1:8081"] },
+        { "protocol": "mqtt", "addrs": ["tcp://127.0.0.1:1883"], "topic": "gateway/http" }
+      ],
+      "pluginIds": ["js:conf/transform.js"]
+    },
+    {
+      "source": "mqtt",
+      "targets": [
+        { "protocol": "http", "addrs": ["http://127.0.0.1:8080/webhook"] },
+        { "protocol": "mqtt", "addrs": ["tcp://127.0.0.1:1883"] }
+      ],
+      "pluginIds": ["js:conf/mqtt_transform.js"]
+    }
+  ]
+}
+```
+
+- `source`: entry protocol (`http`, `mqtt`, `grpc`).
+- `targets`: list of destinations; each has `protocol`, `addrs` (URLs or broker address), and optionally `topic` (for MQTT).
+- **`pluginIds`** (per-rule): 该条规则使用的插件 ID 列表，可细粒度配置不同规则使用不同 JS 脚本，如 `["js:conf/transform.js"]`、`["js:conf/mqtt_transform.js"]`；转发前按顺序执行这些插件。
+- Reload strategy with SIGHUP (reloads the JSON file and re-registers plugins from rules).
+
+## Plugins
+
+- **全局**：通过 `pluginChain`（逗号分隔）在转发前执行，如 `pluginChain=encrypt,js:conf/transform.js`。
+- **按路由**：在策略 JSON 的每条规则的 `pluginIds` 中配置，不同规则可使用不同脚本，如 HTTP 规则用 `js:conf/transform.js`，MQTT 规则用 `js:conf/mqtt_transform.js`。
+
+插件类型：
+
+- **encrypt**: AES-GCM 加解密 Body，需配置 `pluginEncryptKey`（base64 密钥），id 为 `encrypt`。
+- **js:path**: 执行 JS 脚本（Goja）。脚本**只需**实现 `function transform(body)`，返回新 body 字符串。示例：`js:conf/transform.js`。脚本会预编译并池化执行以提升性能。
 
 ## Routing rules
 
@@ -84,6 +128,7 @@ func main() {
   - Gateway runs a built-in Broker on `mqttPort` (default 1883). Clients connect to the gateway.
   - Optional upstream: set `mqttUpstreamBroker=tcp://host:port`. Messages received by the gateway are republished to this broker.
   - `mqttForwardTopicPrefix`: when set, only topics **starting with this prefix** are forwarded to the upstream; when empty, all topics are forwarded.
+  - **Async forward**: set `mqttForwardAsync=true` to forward to upstream in a worker pool (non-blocking). Tune with `mqttForwardWorkers` (default 4). Queue size 1024; full queue drops with a log.
 - **gRPC**
   - Gateway listens on `grpcPort` (default 9090) and exposes the standard **health check** service. Set `grpcBackendUrl` for future proxy forwarding (currently placeholder).
 

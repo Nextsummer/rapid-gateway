@@ -64,6 +64,26 @@ func NewServer(cfg config.RapidConfig, r router.Router, selector router.BackendS
 	return s
 }
 
+// NewServerWithChain 使用预构建的 filter chain（含 terminal），用于路由策略 + 插件链
+func NewServerWithChain(cfg config.RapidConfig, chain filter.FilterChain) *Server {
+	timeout := time.Duration(cfg.HttpRequestTimeout) * time.Millisecond
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	client := NewClient(cfg)
+	s := &Server{cfg: cfg, client: client, chain: chain}
+	s.server = &fasthttp.Server{
+		Handler:                       s.handleRequest,
+		ReadBufferSize:                cfg.BufferSize,
+		WriteBufferSize:               cfg.BufferSize,
+		ReadTimeout:                   timeout,
+		WriteTimeout:                  timeout,
+		MaxRequestBodySize:            4 << 20,
+		DisableHeaderNamesNormalizing: false,
+	}
+	return s
+}
+
 // NewServerWithHandler uses handler.Handler for requests.
 func NewServerWithHandler(cfg config.RapidConfig, h handler.Handler) *Server {
 	timeout := time.Duration(cfg.HttpRequestTimeout) * time.Millisecond
