@@ -3,8 +3,10 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/Nextsummer/rapid-gateway/pkg/config"
@@ -12,7 +14,6 @@ import (
 	"github.com/Nextsummer/rapid-gateway/pkg/core/protocol"
 	grpcprotocol "github.com/Nextsummer/rapid-gateway/pkg/core/protocol/grpc"
 	httpprotocol "github.com/Nextsummer/rapid-gateway/pkg/core/protocol/http"
-	mqttprotocol "github.com/Nextsummer/rapid-gateway/pkg/core/protocol/mqtt"
 	"github.com/Nextsummer/rapid-gateway/pkg/core/router"
 	"github.com/Nextsummer/rapid-gateway/pkg/core/trace"
 	"github.com/Nextsummer/rapid-gateway/pkg/handler"
@@ -34,6 +35,7 @@ type Gateway struct {
 	handler          HandlerFunc // terminal: route + forward
 	servers          []protocol.ProtocolServer
 	reloadableRouter *router.ReloadableRouter
+	strategyRouter   *router.ReloadableStrategyRouter
 	selector         router.BackendSelector
 }
 
@@ -53,6 +55,21 @@ func Default() *Gateway {
 
 func (g *Gateway) initRouter() {
 	cfg := g.config
+
+	// 优先使用路由策略文件（多对多、统一维护后端）
+	if strings.TrimSpace(cfg.RouteStrategyFile) != "" {
+		strat, err := router.NewReloadableStrategyRouter(cfg.RouteStrategyFile)
+		if err != nil {
+			// 加载失败则退回默认路由（基于 httpBackendURL(s)）
+			log.Warn.Printf("gateway: route strategy load %s failed: %v (fallback to default router)", cfg.RouteStrategyFile, err)
+		} else {
+			g.strategyRouter = strat
+			g.selector = router.NewRoundRobinSelector()
+			return
+		}
+	}
+
+	// 默认路由：基于 httpBackendURL / httpBackendURLs
 	var r router.Router
 	if len(cfg.HttpBackendURLs) > 0 {
 		r = router.NewDefaultRouterFromList(cfg.HttpBackendURLs)
@@ -66,7 +83,19 @@ func (g *Gateway) initRouter() {
 func (g *Gateway) buildHandler() {
 	// Terminal: route + load balance + forward
 	terminal := func(c *Context) error {
-		routeResult, err := g.reloadableRouter.Route(c.Ctx, c.Request)
+		var (
+			routeResult *router.RouteResult
+			err         error
+		)
+
+		if g.strategyRouter != nil {
+			routeResult, err = g.strategyRouter.Route(c.Ctx, c.Request)
+		} else if g.reloadableRouter != nil {
+			routeResult, err = g.reloadableRouter.Route(c.Ctx, c.Request)
+		} else {
+			return errNoBackend
+		}
+
 		if err != nil {
 			return err
 		}
@@ -80,7 +109,17 @@ func (g *Gateway) buildHandler() {
 		if backend == nil {
 			backend = &routeResult.Backends[0]
 		}
-		resp, err := g.httpForwarder().Forward(c.Ctx, c.Request, backend)
+
+		// 根据 backend 协议选择合适的 forwarder（支持 http、grpc 等多协议）
+		var resp *model.RapidResponse
+		switch strings.ToLower(strings.TrimSpace(backend.Protocol)) {
+		case "", "http":
+			resp, err = g.httpForwarder().Forward(c.Ctx, c.Request, backend)
+		case "grpc":
+			resp, err = grpcprotocol.NewForwarder().Forward(c.Ctx, c.Request, backend)
+		default:
+			err = fmt.Errorf("gateway: unsupported backend protocol %s", backend.Protocol)
+		}
 		if err != nil {
 			return err
 		}
@@ -101,10 +140,6 @@ func (g *Gateway) initServers() {
 	if httpSrv.Enabled(cfg) {
 		httpSrv.Init()
 		g.servers = append(g.servers, httpSrv)
-	}
-	if mqttSrv := mqttprotocol.NewServer(cfg); mqttSrv.Enabled(cfg) {
-		mqttSrv.Init()
-		g.servers = append(g.servers, mqttSrv)
 	}
 	if grpcSrv := grpcprotocol.NewServer(cfg); grpcSrv.Enabled(cfg) {
 		grpcSrv.Init()
@@ -167,14 +202,28 @@ var _ handler.Handler = (*Gateway)(nil)
 // Reload hot-reloads config (atomically replaces router).
 func (g *Gateway) Reload(cfg config.RapidConfig) {
 	g.config = cfg
-	var r router.Router
-	if len(cfg.HttpBackendURLs) > 0 {
-		r = router.NewDefaultRouterFromList(cfg.HttpBackendURLs)
-	} else {
-		r = router.NewDefaultRouter(cfg.HttpBackendURL)
+
+	// 使用路由策略时，优先重新加载策略文件
+	if g.strategyRouter != nil && strings.TrimSpace(cfg.RouteStrategyFile) != "" {
+		if err := g.strategyRouter.Reload(); err != nil {
+			log.Warn.Printf("gateway strategy reload: %v", err)
+		} else {
+			log.Info.Println("gateway config reloaded (strategy updated).")
+		}
+		return
 	}
-	g.reloadableRouter.SetRouter(r)
-	log.Info.Println("gateway config reloaded.")
+
+	// 否则更新默认路由的 backend 列表
+	if g.reloadableRouter != nil {
+		var r router.Router
+		if len(cfg.HttpBackendURLs) > 0 {
+			r = router.NewDefaultRouterFromList(cfg.HttpBackendURLs)
+		} else {
+			r = router.NewDefaultRouter(cfg.HttpBackendURL)
+		}
+		g.reloadableRouter.SetRouter(r)
+		log.Info.Println("gateway config reloaded.")
+	}
 }
 
 func (g *Gateway) watchReload() {

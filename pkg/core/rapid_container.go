@@ -13,7 +13,6 @@ import (
 	"github.com/Nextsummer/rapid-gateway/pkg/core/protocol"
 	grpcprotocol "github.com/Nextsummer/rapid-gateway/pkg/core/protocol/grpc"
 	httpprotocol "github.com/Nextsummer/rapid-gateway/pkg/core/protocol/http"
-	mqttprotocol "github.com/Nextsummer/rapid-gateway/pkg/core/protocol/mqtt"
 	"github.com/Nextsummer/rapid-gateway/pkg/core/router"
 	"github.com/Nextsummer/rapid-gateway/pkg/log"
 )
@@ -83,7 +82,6 @@ func (r *RapidContainer) Init() {
 			r.forwarderRegistry = router.NewForwarderRegistry()
 			httpClient := httpprotocol.NewClient(cfg)
 			r.forwarderRegistry.Register("http", httpprotocol.NewForwarder(httpClient))
-			r.forwarderRegistry.Register("mqtt", mqttprotocol.NewForwarder())
 			r.forwarderRegistry.Register("grpc", grpcprotocol.NewForwarder())
 			terminal := &router.MultiForwardTerminal{
 				Router:         strat,
@@ -121,12 +119,6 @@ func (r *RapidContainer) Init() {
 			httpServer.Init()
 			r.servers = append(r.servers, httpServer)
 		}
-	}
-
-	mqttServer := mqttprotocol.NewServer(r.rapidConfig)
-	if mqttServer.Enabled(r.rapidConfig) {
-		mqttServer.Init()
-		r.servers = append(r.servers, mqttServer)
 	}
 
 	grpcServer := grpcprotocol.NewServer(r.rapidConfig)
