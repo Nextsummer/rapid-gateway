@@ -1,0 +1,14 @@
+{
+  "plugins": [
+    {
+      "id": "js:conf/transform.js",
+      "type": "js",
+      "config": { "path": "conf/transform.js" }
+    },
+    {
+      "id": "js:conf/mqtt_transform.js",
+      "type": "js",
+      "config": { "path": "conf/mqtt_transform.js" }
+    }
+  ]
+}

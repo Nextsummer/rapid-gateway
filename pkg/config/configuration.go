@@ -56,6 +56,8 @@ type RapidConfig struct {
 	// Plugin chain: comma-separated plugin ids, e.g. "encrypt,js:conf/transform.js"
 	PluginChain      string `json:"pluginChain"`
 	PluginEncryptKey string `json:"pluginEncryptKey"` // base64 key for encrypt plugin (optional)
+	// 外部插件配置：JSON 文件路径，格式 {"plugins":[{"id":"...","type":"...","config":{...}}]}
+	PluginConfigFile string `json:"pluginConfigFile"` // e.g. conf/plugins.json
 
 	// Tracing (OpenTelemetry reserved)
 	TraceEnabled  *bool  `json:"traceEnabled"`  // enable tracing; nil means false
@@ -183,6 +185,9 @@ func (r *RapidConfig) SetPluginChain(s string) { r.PluginChain = s }
 // SetPluginEncryptKey is used by properties loader (key: pluginEncryptKey).
 func (r *RapidConfig) SetPluginEncryptKey(s string) { r.PluginEncryptKey = s }
 
+// SetPluginConfigFile is used by properties loader (key: pluginConfigFile).
+func (r *RapidConfig) SetPluginConfigFile(s string) { r.PluginConfigFile = s }
+
 // SetTraceEnabled is used by properties loader.
 func (r *RapidConfig) SetTraceEnabled(enabled bool) { v := enabled; r.TraceEnabled = &v }
 
@@ -295,6 +300,7 @@ func (l *Loader) printAllConfig() {
 		RouteStrategyFile               string   `json:"routeStrategyFile"`
 		PluginChain                     string   `json:"pluginChain"`
 		PluginEncryptKey                string   `json:"pluginEncryptKey"`
+		PluginConfigFile                string   `json:"pluginConfigFile"`
 		TraceEnabled                    bool     `json:"traceEnabled"`
 		TraceExporter                   string   `json:"traceExporter"`
 		LogDir                          string   `json:"logDir"`
@@ -329,6 +335,7 @@ func (l *Loader) printAllConfig() {
 		RouteStrategyFile:               c.RouteStrategyFile,
 		PluginChain:                     c.PluginChain,
 		PluginEncryptKey:                c.PluginEncryptKey,
+		PluginConfigFile:                c.PluginConfigFile,
 		TraceEnabled:                    c.TraceEnabledOrDefault(),
 		TraceExporter:                   c.TraceExporter,
 		LogDir:                          c.LogDirOrDefault(),

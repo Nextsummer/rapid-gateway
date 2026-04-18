@@ -1,5 +1,8 @@
 # Filter 与 Plugin 区别、执行顺序与优先级
 
+> **Middleware / Filter / Plugin 三者关系与复杂度说明**见 [MIDDLEWARE-FILTER-PLUGIN.md](./MIDDLEWARE-FILTER-PLUGIN.md)。  
+> 下文仅描述 **Filter** 与 **Plugin**（RapidContainer 使用的链）；**Middleware** 仅在 Gateway 入口使用，与 Filter 职责等价但不同管线。
+
 ## 一、概念区别
 
 | 维度 | Filter | Plugin |

@@ -31,8 +31,7 @@ func LoadRouteStrategy(path string) (*RouteStrategy, error) {
 	return &s, nil
 }
 
-// RegisterPluginsFromStrategyFile 根据路由策略文件中各规则的 pluginIds 注册插件（细粒度 JS 等）
-// 每条规则可配置不同的 js:path，此处统一注册以便路由时按规则执行
+// RegisterPluginsFromStrategyFile 根据路由策略文件中各规则的 pluginIds 注册插件（使用 Registry 工厂创建）
 func RegisterPluginsFromStrategyFile(registry *plugin.Registry, filePath string, cfg config.RapidConfig) error {
 	s, err := LoadRouteStrategy(filePath)
 	if err != nil {
@@ -46,15 +45,29 @@ func RegisterPluginsFromStrategyFile(registry *plugin.Registry, filePath string,
 				continue
 			}
 			seen[id] = true
-			if id == "encrypt" && cfg.PluginEncryptKey != "" {
-				if p, err := plugin.NewEncryptPlugin("encrypt", cfg.PluginEncryptKey, "encrypt"); err == nil {
-					registry.Register(p)
+			typeName, param := plugin.ParsePluginID(id)
+			var p plugin.Plugin
+			switch typeName {
+			case "encrypt":
+				if cfg.PluginEncryptKey == "" {
+					continue
 				}
-			} else if strings.HasPrefix(id, "js:") {
-				path := strings.TrimPrefix(id, "js:")
-				if p, err := plugin.NewJsPlugin(id, path); err == nil {
-					registry.Register(p)
+				p, _ = registry.CreateFromDef(id, "encrypt", map[string]string{"key": cfg.PluginEncryptKey, "mode": "encrypt"})
+			case "js":
+				if param == "" {
+					continue
 				}
+				p, _ = registry.CreateFromDef(id, "js", map[string]string{"path": param})
+			default:
+				// 自定义类型：由外部通过 RegisterFactory 注册；param 传入 config["path"]，也可在 pluginConfigFile 中完整定义
+				cfgMap := map[string]string{"path": param}
+				if param != "" {
+					cfgMap["param"] = param
+				}
+				p, _ = registry.CreateFromDef(id, typeName, cfgMap)
+			}
+			if p != nil {
+				registry.Register(p)
 			}
 		}
 	}

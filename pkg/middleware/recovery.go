@@ -1,3 +1,5 @@
+// Package middleware 提供兼容 Gateway 旧版 MiddlewareFunc 的中间件。
+// 新代码请使用统一 Filter 链：pkg/core/filter/filters（RecoveryFilter、RequestIDFilter、LogFilter 等）。
 package middleware
 
 import (

@@ -48,34 +48,53 @@ func (r *RapidContainer) Init() {
 	cfg := r.rapidConfig
 	r.selector = router.NewRoundRobinSelector()
 
-	// 插件注册表：从 PluginChain 解析并注册 encrypt、js 等
+	// 插件注册表：内置工厂 -> 加载外部插件配置 -> 全局 pluginChain -> 策略内 pluginIds
 	r.pluginRegistry = plugin.NewRegistry()
+	plugin.RegisterBuiltinFactories(r.pluginRegistry)
+	if cfg.PluginConfigFile != "" {
+		if err := plugin.LoadFromFile(r.pluginRegistry, cfg.PluginConfigFile); err != nil {
+			log.Warn.Printf("plugin config load %s: %v", cfg.PluginConfigFile, err)
+		}
+	}
 	if chain := strings.TrimSpace(cfg.PluginChain); chain != "" {
-		ids := plugin.ParsePluginChain(chain)
-		for _, id := range ids {
-			if id == "encrypt" && cfg.PluginEncryptKey != "" {
-				if p, err := plugin.NewEncryptPlugin("encrypt", cfg.PluginEncryptKey, "encrypt"); err == nil {
-					r.pluginRegistry.Register(p)
+		for _, id := range plugin.ParsePluginChain(chain) {
+			if r.pluginRegistry.Get(id) != nil {
+				continue
+			}
+			typeName, param := plugin.ParsePluginID(id)
+			var p plugin.Plugin
+			switch typeName {
+			case "encrypt":
+				if cfg.PluginEncryptKey != "" {
+					p, _ = r.pluginRegistry.CreateFromDef(id, "encrypt", map[string]string{"key": cfg.PluginEncryptKey, "mode": "encrypt"})
 				}
-			} else if strings.HasPrefix(id, "js:") {
-				path := strings.TrimPrefix(id, "js:")
-				if p, err := plugin.NewJsPlugin(id, path); err == nil {
-					r.pluginRegistry.Register(p)
+			case "js":
+				if param != "" {
+					p, _ = r.pluginRegistry.CreateFromDef(id, "js", map[string]string{"path": param})
 				}
+			default:
+				p, _ = r.pluginRegistry.CreateFromDef(id, typeName, map[string]string{"path": param})
+			}
+			if p != nil {
+				r.pluginRegistry.Register(p)
 			}
 		}
 	}
 
 	var httpChain filter.FilterChain
-	useStrategy := strings.TrimSpace(cfg.RouteStrategyFile) != ""
+	routeStrategyFile := strings.TrimSpace(cfg.RouteStrategyFile)
+	if routeStrategyFile == "" {
+		routeStrategyFile = "conf/routes.json"
+	}
+	useStrategy := routeStrategyFile != ""
 
 	if useStrategy {
-		if err := router.RegisterPluginsFromStrategyFile(r.pluginRegistry, cfg.RouteStrategyFile, cfg); err != nil {
+		if err := router.RegisterPluginsFromStrategyFile(r.pluginRegistry, routeStrategyFile, cfg); err != nil {
 			log.Warn.Printf("register plugins from strategy: %v", err)
 		}
-		strat, err := router.NewReloadableStrategyRouter(cfg.RouteStrategyFile)
+		strat, err := router.NewReloadableStrategyRouter(routeStrategyFile)
 		if err != nil {
-			log.Warn.Printf("route strategy load %s: %v (using default router)", cfg.RouteStrategyFile, err)
+			log.Warn.Printf("route strategy load %s: %v (using default router)", routeStrategyFile, err)
 			useStrategy = false
 		} else {
 			r.strategyRouter = strat
@@ -141,8 +160,12 @@ func (r *RapidContainer) Start() {
 // Reload hot-reloads config: reloads and atomically replaces router (protocol servers not restarted).
 func (r *RapidContainer) Reload(cfg config.RapidConfig) {
 	r.rapidConfig = cfg
+	reloadStrategyFile := strings.TrimSpace(cfg.RouteStrategyFile)
+	if reloadStrategyFile == "" {
+		reloadStrategyFile = "conf/routes.json"
+	}
 	if r.strategyRouter != nil {
-		_ = router.RegisterPluginsFromStrategyFile(r.pluginRegistry, cfg.RouteStrategyFile, cfg)
+		_ = router.RegisterPluginsFromStrategyFile(r.pluginRegistry, reloadStrategyFile, cfg)
 		if err := r.strategyRouter.Reload(); err != nil {
 			log.Warn.Printf("RapidContainer strategy reload: %v", err)
 		} else {

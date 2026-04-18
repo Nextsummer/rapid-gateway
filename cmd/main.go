@@ -2,9 +2,9 @@ package main
 
 import (
 	"github.com/Nextsummer/rapid-gateway/pkg/config"
+	"github.com/Nextsummer/rapid-gateway/pkg/core/filter/filters"
 	"github.com/Nextsummer/rapid-gateway/pkg/gateway"
 	"github.com/Nextsummer/rapid-gateway/pkg/log"
-	"github.com/Nextsummer/rapid-gateway/pkg/middleware"
 	"github.com/spf13/pflag"
 )
 
@@ -26,9 +26,9 @@ func main() {
 
 	g := gateway.New(cfg)
 	g.Use(
-		middleware.Recovery(),
-		middleware.RequestID(),
-		middleware.Logger(),
+		filters.NewRecoveryFilter(),
+		filters.NewRequestIDFilter(),
+		filters.NewLogFilter(),
 	)
 	g.Run()
 }
